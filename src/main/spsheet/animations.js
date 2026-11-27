@@ -1,15 +1,15 @@
 import {Animated, Easing} from 'react-native';
-import {HEIGHT, WIDTH, SHEET_ANIMATIONS, SHEET_FROM, BACKDROP_ANIMATIONS} from './constants';
+import {SHEET_ANIMATIONS, SHEET_FROM, BACKDROP_ANIMATIONS} from './constants';
 
-export function getHiddenOffset(from, size) {
+export function getHiddenOffset(from, size, sideWidth) {
   const travel = Math.max(size || 0, 120);
   switch (from) {
     case SHEET_FROM.top:
       return {x: 0, y: -travel};
     case SHEET_FROM.left:
-      return {x: -WIDTH, y: 0};
+      return {x: -sideWidth, y: 0};
     case SHEET_FROM.right:
-      return {x: WIDTH, y: 0};
+      return {x: sideWidth, y: 0};
     case SHEET_FROM.center:
       return {x: 0, y: 0};
     case SHEET_FROM.bottom:
@@ -21,7 +21,7 @@ export function getHiddenOffset(from, size) {
 export function createSheetAnimValues() {
   return {
     translateX: new Animated.Value(0),
-    translateY: new Animated.Value(HEIGHT),
+    translateY: new Animated.Value(0),
     opacity: new Animated.Value(0),
     scale: new Animated.Value(1),
     panX: new Animated.Value(0),
@@ -33,8 +33,8 @@ export function createBackdropAnimValue() {
   return new Animated.Value(0);
 }
 
-export function resetSheetHidden(values, sheetAnim, height) {
-  const offset = getHiddenOffset(sheetAnim.from, height);
+export function resetSheetHidden(values, sheetAnim, height, sideWidth) {
+  const offset = getHiddenOffset(sheetAnim.from, height, sideWidth);
   values.translateX.setValue(offset.x);
   values.translateY.setValue(offset.y);
   values.panX.setValue(0);
@@ -72,7 +72,7 @@ function timing(value, toValue, duration, easing = Easing.out(Easing.cubic), use
 /**
  * Backdrop: on Fabric Modal, opacity animation is unreliable.
  * We still drive the Animated.Value for API compatibility, but SPSheet paints
- * a STATIC dim on the root overlay (explicit WIDTH×HEIGHT + backgroundColor).
+ * a STATIC dim on the root overlay (the measured host bounds and a backgroundColor).
  * Sheet motion (translate/opacity/scale) keeps useNativeDriver: true.
  */
 export function buildOpenAnimations(values, backdropOpacity, sheetAnim, backdropAnim) {
@@ -152,9 +152,9 @@ export function buildOpenAnimations(values, backdropOpacity, sheetAnim, backdrop
   return Animated.parallel(animations);
 }
 
-export function buildCloseAnimations(values, backdropOpacity, sheetAnim, backdropAnim, height) {
+export function buildCloseAnimations(values, backdropOpacity, sheetAnim, backdropAnim, height, sideWidth) {
   const animations = [];
-  const offset = getHiddenOffset(sheetAnim.from, height);
+  const offset = getHiddenOffset(sheetAnim.from, height, sideWidth);
   const {type, from, closeDuration} = sheetAnim;
 
   // Visual dim stays until Modal unmounts; value reset for next open.

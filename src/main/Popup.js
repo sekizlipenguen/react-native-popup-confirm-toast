@@ -1,7 +1,6 @@
 import React, {Component} from 'react';
 import {
   Animated,
-  Dimensions,
   Image,
   Modal,
   Platform,
@@ -11,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import OverlayBus from './OverlayBus';
+import {SafeAreaProvider, useOverlayInsets} from './shared/safeArea';
 import {DEFAULT_DIM, resolveMaskColor} from './shared/mask';
 import {
   POPUP_ANIMATIONS,
@@ -32,9 +32,14 @@ const SURFACE = '#FFFFFF';
 /** Default above SPSheet (sheet=10). Pass `zIndex` in Popup.show to override. */
 const DEFAULT_POPUP_Z = 100;
 
-function getWindowSize() {
-  const screen = Dimensions.get(Platform.OS === 'android' ? 'screen' : 'window');
-  return {width: screen.width, height: screen.height};
+function PopupCenter({children}) {
+  const insets = useOverlayInsets();
+  const safePosition = Platform.OS === 'ios' ? insets : undefined;
+  return (
+    <View style={[styles.center, safePosition]} pointerEvents="box-none">
+      {children}
+    </View>
+  );
 }
 
 /** Presentational card — used by Modal host and by in-sheet portal. */
@@ -122,7 +127,7 @@ export function PopupCard({
                 ]}
                 onPress={onCancelPress}
               >
-                <Text style={[styles.cancelText, confirmButtonTextStyle]} numberOfLines={1}>
+                <Text style={[styles.cancelText, confirmButtonTextStyle]} numberOfLines={Platform.OS === "ios" ? 2 : 1}>
                   {confirmText}
                 </Text>
               </Pressable>
@@ -136,7 +141,7 @@ export function PopupCard({
                 ]}
                 onPress={onPrimaryPress}
               >
-                <Text style={[styles.primaryText, okButtonTextStyle]} numberOfLines={1}>
+                <Text style={[styles.primaryText, okButtonTextStyle]} numberOfLines={Platform.OS === "ios" ? 2 : 1}>
                   {buttonText}
                 </Text>
               </Pressable>
@@ -153,7 +158,7 @@ export function PopupCard({
                 ]}
                 onPress={onPrimaryPress}
               >
-                <Text style={[styles.primaryText, okButtonTextStyle]} numberOfLines={1}>
+                <Text style={[styles.primaryText, okButtonTextStyle]} numberOfLines={Platform.OS === "ios" ? 2 : 1}>
                   {buttonText}
                 </Text>
               </Pressable>
@@ -223,7 +228,7 @@ class AnimatedPopupCard extends Component {
   render() {
     const {config, onPrimaryPress, onCancelPress, extraProps} = this.props;
     return (
-      <Animated.View style={getPopupTransformStyle(this.values)}>
+      <Animated.View style={[styles.animatedCard, getPopupTransformStyle(this.values)]}>
         <PopupCard
           {...config}
           onPrimaryPress={onPrimaryPress}
@@ -310,7 +315,6 @@ export class PopupPortal extends Component {
 
     const dimColor = resolveMaskColor(config);
     const layerZ = Number.isFinite(config.zIndex) ? config.zIndex : DEFAULT_POPUP_Z;
-    const {width, height} = getWindowSize();
     const closeOnPressMask = config.closeOnPressMask !== false;
 
     return (
@@ -318,8 +322,6 @@ export class PopupPortal extends Component {
         style={[
           styles.portalRoot,
           {
-            width,
-            height,
             zIndex: layerZ,
             elevation: Math.max(40, layerZ),
           },
@@ -343,13 +345,11 @@ export class PopupPortal extends Component {
           style={[
             styles.portalDim,
             {
-              width,
-              height,
               backgroundColor: dimColor,
             },
           ]}
         />
-        <View style={styles.portalCenter} pointerEvents="box-none">
+        <PopupCenter>
           <AnimatedPopupCard
             config={config}
             animKey={animKey}
@@ -358,7 +358,7 @@ export class PopupPortal extends Component {
             onCancelPress={this.onCancelPress}
             onCloseAnimationComplete={this.onCloseAnimationComplete}
           />
-        </View>
+        </PopupCenter>
       </View>
     );
   }
@@ -372,9 +372,6 @@ class Popup extends Component {
   constructor(props) {
     super(props);
 
-    const {width, height} = getWindowSize();
-    this.width = width;
-    this.height = height;
     this.autoHideTimer = null;
     this.pendingCloseComplete = null;
     this.modalAnimKey = 0;
@@ -454,43 +451,9 @@ class Popup extends Component {
     this.popupInstance?.completeDismiss();
   }
 
-  componentDidMount() {
-    this.dimensionsSubscription = Dimensions.addEventListener('change', this.onDimensionsChange);
-  }
-
   componentWillUnmount() {
-    this.dimensionsSubscription?.remove?.();
     this.clearAutoHide();
   }
-
-  syncWindowSize = (nextWidth, nextHeight) => {
-    const {width, height} =
-      nextWidth != null && nextHeight != null
-        ? {width: nextWidth, height: nextHeight}
-        : getWindowSize();
-    if (!(width > 0 && height > 0)) {
-      return false;
-    }
-    if (this.width === width && this.height === height) {
-      return false;
-    }
-    this.width = width;
-    this.height = height;
-    return true;
-  };
-
-  onDimensionsChange = () => {
-    if (this.syncWindowSize() && this.state.open) {
-      this.forceUpdate();
-    }
-  };
-
-  onModalRootLayout = event => {
-    const {width, height} = event?.nativeEvent?.layout || {};
-    if (this.syncWindowSize(width, height) && this.state.open) {
-      this.forceUpdate();
-    }
-  };
 
   clearAutoHide() {
     if (this.autoHideTimer) {
@@ -544,7 +507,6 @@ class Popup extends Component {
     this.clearAutoHide();
     this.pendingCloseComplete = null;
     // Always re-read size at show time (tablet launch landscape → forced portrait).
-    this.syncWindowSize();
     const normalized = this.normalizeConfig(config);
 
     const usePortal = OverlayBus.isHostActive() || OverlayBus.hasListener();
@@ -688,54 +650,39 @@ class Popup extends Component {
         transparent
         animationType="none"
         presentationStyle="overFullScreen"
+        supportedOrientations={['portrait', 'portrait-upside-down', 'landscape']}
         statusBarTranslucent
         hardwareAccelerated
         onRequestClose={this.dismiss}
       >
-        <View
-          testID="popup-root"
-          onLayout={this.onModalRootLayout}
-          style={[
-            styles.root,
-            {
-              width: this.width,
-              height: this.height,
-            },
-            containerStyle,
-          ]}
-        >
-          {/* Static mask — never animated */}
-          <Pressable
-            testID="popup-mask"
-            accessibilityRole="button"
-            accessibilityLabel="Close popup"
-            disabled={closeOnPressMask === false}
-            onPress={() => {
-              if (closeOnPressMask !== false) {
-                this.dismiss();
-              }
-            }}
-            style={[
-              styles.modalDim,
-              {
-                width: this.width,
-                height: this.height,
-                backgroundColor: dimColor,
-              },
-            ]}
-          />
-          <View style={styles.center} pointerEvents="box-none">
-            <AnimatedPopupCard
-              config={this.state}
-              animKey={animKey}
-              dismissToken={dismissToken}
-              onPrimaryPress={this.onPrimaryPress}
-              onCancelPress={this.onCancelPress}
-              onCloseAnimationComplete={this.completeDismiss}
-              extraProps={this.props}
+        <SafeAreaProvider>
+          <View testID="popup-root" style={[styles.root, containerStyle]}>
+            {/* Static mask — never animated */}
+            <Pressable
+              testID="popup-mask"
+              accessibilityRole="button"
+              accessibilityLabel="Close popup"
+              disabled={closeOnPressMask === false}
+              onPress={() => {
+                if (closeOnPressMask !== false) {
+                  this.dismiss();
+                }
+              }}
+              style={[styles.modalDim, {backgroundColor: dimColor}]}
             />
+            <PopupCenter>
+              <AnimatedPopupCard
+                config={this.state}
+                animKey={animKey}
+                dismissToken={dismissToken}
+                onPrimaryPress={this.onPrimaryPress}
+                onCancelPress={this.onCancelPress}
+                onCloseAnimationComplete={this.completeDismiss}
+                extraProps={this.props}
+              />
+            </PopupCenter>
           </View>
-        </View>
+        </SafeAreaProvider>
       </Modal>
     );
   }
@@ -743,41 +690,21 @@ class Popup extends Component {
 
 const styles = StyleSheet.create({
   root: {
+    flex: 1,
+  },
+  modalDim: StyleSheet.absoluteFill,
+  portalRoot: StyleSheet.absoluteFill,
+  portalDim: StyleSheet.absoluteFill,
+  center: {
+    ...StyleSheet.absoluteFill,
     justifyContent: 'center',
     alignItems: 'center',
+    paddingHorizontal: 24,
+    zIndex: 2,
   },
-  modalDim: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-  },
-  center: {
+  animatedCard: {
     width: '100%',
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-    zIndex: 2,
-  },
-  portalRoot: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-  },
-  portalDim: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-  },
-  portalCenter: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 24,
-    zIndex: 2,
   },
   card: {
     width: '100%',

@@ -16,6 +16,7 @@ import {
   Platform,
   Pressable,
   StyleSheet,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import Popup, {PopupPortal} from '../Popup';
@@ -24,14 +25,11 @@ import {
   BACKDROP_ANIMATIONS,
   DEFAULT_DIM,
   DEFAULT_MAX_HEIGHT_RATIO,
-  HEIGHT,
   LAYER_Z,
   MIN_SHEET_HEIGHT,
   IOS_KEYBOARD_OVERLAP,
   SHEET_ANIMATIONS,
   SHEET_FROM,
-  WIDTH,
-  clampHeight,
   createDefaultConfig,
   resolveBackdropAnimation,
   resolveSheetAnimation,
@@ -47,11 +45,29 @@ import {
   resetBackdropHidden,
   resetSheetHidden,
 } from './animations';
-import {
-  SafeAreaProvider,
-  initialWindowMetrics,
-  useSheetBottomInset,
-} from './safeArea';
+import {SafeAreaProvider, useOverlayInsets, ZERO_INSETS} from '../shared/safeArea';
+import {clampSheetHeight, getPanelInsets} from '../shared/viewport';
+import {getSheetBottomInset} from './safeArea';
+
+function isSideSheet(from) {
+  return from === SHEET_FROM.left || from === SHEET_FROM.right;
+}
+
+function getSideWidth(width) {
+  return Math.min(width * 0.86, 420);
+}
+
+function getSheetHeight(requested, maxHeight, availableHeight) {
+  return clampSheetHeight(requested, maxHeight, availableHeight, MIN_SHEET_HEIGHT, DEFAULT_MAX_HEIGHT_RATIO);
+}
+
+function SheetHostPosition({from, measuring, style, children, ...props}) {
+  const insets = useOverlayInsets();
+  const safePosition = from === SHEET_FROM.center && Platform.OS === 'ios' && insets
+    ? measuring ? {left: insets.left, right: insets.right} : insets
+    : null;
+  return <View style={[style, safePosition]} {...props}>{children}</View>;
+}
 
 function useLatest(value) {
   const ref = useRef(value);
@@ -66,31 +82,37 @@ function useLatest(value) {
 function SheetFrame({
   sheetAnim,
   sheetHeightStyle,
+  sizesToContent,
   sheetValues,
   keyboardGapFill,
   config,
   dragHandlers,
-  handleHandlers,
-  isEdgeSheet,
   BodyComponent,
   height,
+  viewport,
   keyboardInset,
   measuring,
   childrenHandleTop,
   childrenHandleBottom,
 }) {
-  const bottomInset = useSheetBottomInset(sheetAnim.from === SHEET_FROM.bottom);
-  // Ölçüm sırasında pad ekleme — yoksa measuredHeight + display’de çift sayılır.
-  const applyInset = !measuring && bottomInset > 0;
-  const heightStyle = useMemo(() => {
-    if (!sheetHeightStyle || !sheetHeightStyle.height) {
-      return sheetHeightStyle;
-    }
-    if (!applyInset) {
-      return sheetHeightStyle;
-    }
-    return {...sheetHeightStyle, height: sheetHeightStyle.height + bottomInset};
-  }, [applyInset, bottomInset, sheetHeightStyle]);
+  const {from} = sheetAnim;
+  const side = isSideSheet(from);
+  const insets = useOverlayInsets() || ZERO_INSETS;
+  const bottomInset = getSheetBottomInset(from === SHEET_FROM.bottom, insets);
+  const appliedBottomInset = measuring ? 0 : bottomInset;
+  const safePadding = Platform.OS === 'ios' && from !== SHEET_FROM.center
+    ? getPanelInsets(insets, from, viewport.width, viewport.height, side ? getSideWidth(viewport.width) : height)
+    : null;
+  const availableHeight = Math.max(0, viewport.height - (from === SHEET_FROM.center
+    && Platform.OS === 'ios' ? insets.top + insets.bottom : 0));
+  const displayedHeight = side ? viewport.height : Math.min(height, Math.max(0, availableHeight - appliedBottomInset));
+  let frameHeight = sheetHeightStyle;
+  if (sizesToContent) {
+    const maxHeight = getSheetHeight(Infinity, config.maxHeight, availableHeight);
+    frameHeight = {minHeight: Math.min(MIN_SHEET_HEIGHT, maxHeight), maxHeight};
+  } else if (sheetHeightStyle?.height != null && !side) {
+    frameHeight = {height: displayedHeight + appliedBottomInset};
+  }
 
   return (
     <Animated.View
@@ -98,14 +120,19 @@ function SheetFrame({
       style={[
         styles.container,
         sheetAnim.from === SHEET_FROM.top && styles.containerTop,
-        sheetAnim.from === SHEET_FROM.left && styles.containerSide,
-        sheetAnim.from === SHEET_FROM.right && styles.containerSide,
         sheetAnim.from === SHEET_FROM.center && styles.containerCenter,
-        heightStyle,
+        frameHeight,
+        side && !measuring && styles.containerSide,
         getSheetTransformStyle(sheetValues),
         {
           overflow: keyboardGapFill > 0 ? 'visible' : 'hidden',
-          paddingBottom: applyInset ? bottomInset : undefined,
+          paddingBottom: appliedBottomInset || undefined,
+        },
+        safePadding && {
+          paddingLeft: safePadding.paddingLeft,
+          paddingRight: safePadding.paddingRight,
+          paddingTop: from === SHEET_FROM.bottom ? 0 : safePadding.paddingTop,
+          paddingBottom: from === SHEET_FROM.bottom ? appliedBottomInset : safePadding.paddingBottom,
         },
         config.customStyles?.container,
       ]}
@@ -115,7 +142,7 @@ function SheetFrame({
       {BodyComponent ? (
         <BodyComponent
           sheetProps={{
-            sheetHeight: height,
+            sheetHeight: displayedHeight,
             keyboardInset,
             measuring,
             bottomInset,
@@ -147,8 +174,22 @@ function SheetFrame({
 const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
   const [open, setOpen] = useState(false);
   const [config, setConfig] = useState(() => createDefaultConfig());
-  const [height, setHeight] = useState(MIN_SHEET_HEIGHT);
+  const window = useWindowDimensions();
+  const [layout, setLayout] = useState(null);
+  const viewport = layout || window;
+  const viewportRef = useLatest(viewport);
+  const [requestedHeight, setRequestedHeight] = useState(MIN_SHEET_HEIGHT);
+  const height = getSheetHeight(requestedHeight, config.maxHeight, viewport.height);
+  const requestedHeightRef = useLatest(requestedHeight);
+  const onViewportLayout = useCallback(({nativeEvent: {layout: {width, height}}}) => {
+    if (width > 0 && height > 0) {
+      setLayout(previous => previous?.width === width && previous?.height === height
+        ? previous
+        : {width, height});
+    }
+  }, []);
   const [measuring, setMeasuring] = useState(false);
+  const [heightReported, setHeightReported] = useState(false);
   const [start, setStart] = useState(false);
   const [keyboardGapFill, setKeyboardGapFill] = useState(0);
   const [keyboardInset, setKeyboardInset] = useState(0);
@@ -221,6 +262,7 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
       resolveSheetAnimation(configRef.current),
       resolveBackdropAnimation(configRef.current),
       heightRef.current,
+      getSideWidth(viewportRef.current.width),
     );
 
     const finish = () => {
@@ -242,7 +284,8 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
       setMeasuring(false);
       setStart(false);
       setOpen(false);
-      setHeight(MIN_SHEET_HEIGHT);
+      setLayout(null);
+      setRequestedHeight(MIN_SHEET_HEIGHT);
       setConfig(createDefaultConfig());
 
       runCallback(onCloseComplete);
@@ -261,27 +304,27 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
     heightRef,
     openRef,
     sheetValues,
+    viewportRef,
   ]);
 
   const applyHeightInternal = useCallback((nextHeight, completeEvent) => {
-    const maxHeight = configRef.current.maxHeight || Math.floor(HEIGHT * DEFAULT_MAX_HEIGHT_RATIO);
-    const clamped = clampHeight(nextHeight, maxHeight);
+    const requested = Math.min(Math.max(nextHeight, MIN_SHEET_HEIGHT), configRef.current.maxHeight || Infinity);
     const allowShrink = configRef.current.allowHeightShrink !== false;
-    const current = heightRef.current;
+    const current = requestedHeightRef.current;
 
-    if (!allowShrink && clamped < current) {
+    if (!allowShrink && requested < current) {
       runCallback(completeEvent);
       return;
     }
-    if (Math.abs(clamped - current) < 2) {
+    if (Math.abs(requested - current) < 2) {
       runCallback(completeEvent);
       return;
     }
 
-    setHeight(clamped);
+    setRequestedHeight(requested);
     setStart(false);
     runCallback(completeEvent);
-  }, [configRef, heightRef]);
+  }, [configRef, requestedHeightRef]);
 
   const startOpenAnimation = useCallback(() => {
     if (flags.openAnimationInProgress || flags.openAnimationComplete || flags.closeAnimationInProgress) {
@@ -294,7 +337,7 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
     const currentSheetAnim = resolveSheetAnimation(configRef.current);
     const currentBackdropAnim = resolveBackdropAnimation(configRef.current);
 
-    resetSheetHidden(sheetValues, currentSheetAnim, heightRef.current);
+    resetSheetHidden(sheetValues, currentSheetAnim, heightRef.current, getSideWidth(viewportRef.current.width));
     resetBackdropHidden(backdropOpacity, currentBackdropAnim);
 
     runCallback(flags.onOpen);
@@ -337,15 +380,15 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
     } else {
       finishOpen();
     }
-  }, [applyHeightInternal, backdropOpacity, configRef, flags, heightRef, openRef, sheetValues]);
+  }, [applyHeightInternal, backdropOpacity, configRef, flags, heightRef, openRef, sheetValues, viewportRef]);
 
   const finishMeasuring = useCallback((nextHeight) => {
     clearMeasureFallback();
-    const maxHeight = configRef.current.maxHeight || Math.floor(HEIGHT * DEFAULT_MAX_HEIGHT_RATIO);
-    const clamped = clampHeight(nextHeight, maxHeight);
-
-    resetSheetHidden(sheetValues, resolveSheetAnimation(configRef.current), clamped);
-    setHeight(clamped);
+    const {width, height: availableHeight} = viewportRef.current;
+    const currentConfig = configRef.current;
+    const clamped = getSheetHeight(nextHeight, currentConfig.maxHeight, availableHeight);
+    resetSheetHidden(sheetValues, resolveSheetAnimation(currentConfig), clamped, getSideWidth(width));
+    setRequestedHeight(nextHeight);
     setMeasuring(false);
     setStart(false);
 
@@ -354,31 +397,29 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
         startOpenAnimation();
       }
     });
-  }, [clearMeasureFallback, configRef, flags, sheetValues, startOpenAnimation]);
+  }, [clearMeasureFallback, configRef, flags, sheetValues, startOpenAnimation, viewportRef]);
 
   const setHeightPublic = useCallback((nextHeight, completeEvent) => {
     if (!openRef.current) {
       return;
     }
 
-    const maxHeight = configRef.current.maxHeight || Math.floor(HEIGHT * DEFAULT_MAX_HEIGHT_RATIO);
-    const clamped = clampHeight(nextHeight, maxHeight);
-
+    setHeightReported(true);
     if (measuringRef.current) {
-      finishMeasuring(clamped);
+      finishMeasuring(nextHeight);
       return;
     }
 
     if (!flags.openAnimationComplete) {
-      flags.pendingHeight = clamped;
+      flags.pendingHeight = nextHeight;
       if (typeof completeEvent === 'function') {
         flags.pendingHeightCallback = completeEvent;
       }
       return;
     }
 
-    applyHeightInternal(clamped, completeEvent);
-  }, [applyHeightInternal, configRef, finishMeasuring, flags, measuringRef, openRef]);
+    applyHeightInternal(nextHeight, completeEvent);
+  }, [applyHeightInternal, finishMeasuring, flags, measuringRef, openRef]);
 
   const show = useCallback((rawConfig = {}) => {
     const defaults = createDefaultConfig();
@@ -392,10 +433,9 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
     };
 
     const autoHeight = merged.autoHeight === true || !(Number(merged.height) > 0);
-    const maxHeight = merged.maxHeight || Math.floor(HEIGHT * DEFAULT_MAX_HEIGHT_RATIO);
     const initialHeight = autoHeight
       ? MIN_SHEET_HEIGHT
-      : clampHeight(Number(merged.height) || MIN_SHEET_HEIGHT, maxHeight);
+      : Number(merged.height);
 
     clearMeasureFallback();
     flags.measuredHeight = null;
@@ -412,7 +452,6 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
     const nextConfig = {
       ...merged,
       autoHeight,
-      maxHeight,
       allowHeightShrink: merged.allowHeightShrink !== false,
       closeOnDragDown: merged.closeOnDragDown !== false,
       closeOnPressMask: merged.closeOnPressMask !== false,
@@ -431,14 +470,18 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
 
     const resolvedSheet = resolveSheetAnimation(nextConfig);
     const resolvedBackdrop = resolveBackdropAnimation(nextConfig);
-    resetSheetHidden(sheetValues, resolvedSheet, initialHeight);
+    const {width, height: availableHeight} = viewportRef.current;
+    resetSheetHidden(
+      sheetValues, resolvedSheet, getSheetHeight(initialHeight, merged.maxHeight, availableHeight), getSideWidth(width),
+    );
     resetBackdropHidden(backdropOpacity, resolvedBackdrop);
 
     // Mark host active BEFORE Modal paints so Popup.show can portal immediately.
     OverlayBus.setHostActive(true);
 
     setConfig(nextConfig);
-    setHeight(initialHeight);
+    setHeightReported(false);
+    setRequestedHeight(initialHeight);
     setKeyboardInset(0);
     setKeyboardGapFill(0);
     setMeasuring(autoHeight);
@@ -465,6 +508,7 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
     openRef,
     sheetValues,
     startOpenAnimation,
+    viewportRef,
   ]);
 
   useImperativeHandle(ref, () => ({
@@ -554,15 +598,16 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
       },
       onPanResponderRelease: (_e, gesture) => {
         const h = heightRef.current;
+        const sideWidth = getSideWidth(viewportRef.current.width);
         const from = resolveSheetAnimation(configRef.current).from;
         let shouldClose = false;
 
         if (from === SHEET_FROM.top) {
           shouldClose = h / 4 + gesture.dy < 0;
         } else if (from === SHEET_FROM.left) {
-          shouldClose = WIDTH / 4 + gesture.dx < 0;
+          shouldClose = sideWidth / 4 + gesture.dx < 0;
         } else if (from === SHEET_FROM.right) {
-          shouldClose = WIDTH / 4 - gesture.dx < 0;
+          shouldClose = sideWidth / 4 - gesture.dx < 0;
         } else {
           shouldClose = h / 4 - gesture.dy < 0;
         }
@@ -577,7 +622,7 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
         }
       },
     });
-  }, [configRef, heightRef, hideInternal, sheetValues]);
+  }, [configRef, heightRef, hideInternal, sheetValues, viewportRef]);
 
   const sheetLayer = Number.isFinite(config.zIndex) ? config.zIndex : LAYER_Z.sheet;
   const sheetHeightStyle = measuring
@@ -585,6 +630,8 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
     : start
       ? {minHeight: MIN_SHEET_HEIGHT}
       : {height};
+  const sizesToContent = config.autoHeight && !measuring && !heightReported
+    && (sheetAnim.from === SHEET_FROM.top || sheetAnim.from === SHEET_FROM.center);
   const dimColor = resolveMaskColor(config);
 
   const isEdgeSheet = sheetAnim.from === SHEET_FROM.bottom
@@ -594,22 +641,26 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
 
   const hostPositionStyle = useMemo(() => {
     if (measuring) {
-      return styles.measureContainer;
+      return [
+        styles.measureContainer,
+        isSideSheet(sheetAnim.from) && {right: undefined, width: getSideWidth(viewport.width)},
+        sheetAnim.from === SHEET_FROM.center && styles.measureCenter,
+      ];
     }
     switch (sheetAnim.from) {
       case SHEET_FROM.top:
         return [styles.sheetHostTop, {top: keyboardInset}];
       case SHEET_FROM.left:
-        return styles.sheetHostLeft;
+        return [styles.sheetHostLeft, {width: getSideWidth(viewport.width)}];
       case SHEET_FROM.right:
-        return styles.sheetHostRight;
+        return [styles.sheetHostRight, {width: getSideWidth(viewport.width)}];
       case SHEET_FROM.center:
         return styles.sheetHostCenter;
       case SHEET_FROM.bottom:
       default:
         return [styles.sheetHostBottom, {bottom: keyboardInset}];
     }
-  }, [keyboardInset, measuring, sheetAnim.from]);
+  }, [keyboardInset, measuring, sheetAnim.from, viewport.width]);
 
   const dragHandlers = !config.dragTopOnly && !measuring ? panResponder.panHandlers : null;
   const handleHandlers = config.dragTopOnly && !measuring ? panResponder.panHandlers : null;
@@ -622,6 +673,7 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
         transparent
         animationType="none"
         presentationStyle="overFullScreen"
+        supportedOrientations={['portrait', 'portrait-upside-down', 'landscape']}
         statusBarTranslucent
         navigationBarTranslucent
         hardwareAccelerated
@@ -635,10 +687,7 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
           Modal yeni Android window → app SafeAreaProvider inset’leri buraya gelmez.
           React Navigation / RNC docs: Modal içinde ayrı SafeAreaProvider.
         */}
-        <SafeAreaProvider
-          initialMetrics={initialWindowMetrics}
-          style={{flex: 1, width: WIDTH, height: HEIGHT}}
-        >
+        <SafeAreaProvider>
           {/*
             Shared host for sheet dim + PopupPortal.
             Portal must be a sibling ABOVE the sheet layer so alerts cover the drawer.
@@ -646,7 +695,8 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
           <View
             collapsable={false}
             pointerEvents="box-none"
-            style={{width: WIDTH, height: HEIGHT}}
+            style={styles.viewport}
+            onLayout={onViewportLayout}
           >
             {/*
               Mask + sheet are SIBLINGS (not nested Pressables).
@@ -666,10 +716,8 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
               collapsable={false}
               style={[
                 styles.overlay,
-                StyleSheet.absoluteFillObject,
+                StyleSheet.absoluteFill,
                 {
-                  width: WIDTH,
-                  height: HEIGHT,
                   backgroundColor: dimColor,
                   zIndex: 1,
                 },
@@ -677,7 +725,9 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
                 config.customStyles?.backdrop,
               ]}
             />
-            <View
+            <SheetHostPosition
+              from={sheetAnim.from}
+              measuring={measuring}
               accessible={false}
               pointerEvents="box-none"
               style={[
@@ -696,12 +746,16 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
                   return;
                 }
 
+                if (sizesToContent) {
+                  setRequestedHeight(measured);
+                }
+
                 if (!start || flags.openAnimationInProgress || flags.openAnimationComplete) {
                   return;
                 }
 
                 const next = measured < MIN_SHEET_HEIGHT ? MIN_SHEET_HEIGHT : measured;
-                setHeight(clampHeight(next, configRef.current.maxHeight));
+                setRequestedHeight(next);
                 setStart(false);
                 requestAnimationFrame(() => startOpenAnimation());
               }}
@@ -709,14 +763,14 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
               <SheetFrame
                 sheetAnim={sheetAnim}
                 sheetHeightStyle={sheetHeightStyle}
+                sizesToContent={sizesToContent}
                 sheetValues={sheetValues}
                 keyboardGapFill={keyboardGapFill}
                 config={config}
                 dragHandlers={dragHandlers}
-                handleHandlers={handleHandlers}
-                isEdgeSheet={isEdgeSheet}
                 BodyComponent={BodyComponent}
                 height={height}
+                viewport={viewport}
                 keyboardInset={keyboardInset}
                 measuring={measuring}
                 childrenHandleTop={
@@ -755,7 +809,7 @@ const SPSheetHost = forwardRef(function SPSheetHost(_props, ref) {
                   ) : null
                 }
               />
-            </View>
+            </SheetHostPosition>
 
             {/* Popup above sheet + sheet dim — own Fabric-safe mask */}
             {open ? <PopupPortal /> : null}
@@ -829,8 +883,9 @@ class SPSheet extends React.Component {
 
 const styles = StyleSheet.create({
   modalHost: {},
+  viewport: {flex: 1},
   overlay: {
-    // width / height / backgroundColor applied inline (Fabric-safe dim)
+    // Keep the dim static for Fabric Modal.
   },
   sheetHostBottom: {
     position: 'absolute',
@@ -849,14 +904,12 @@ const styles = StyleSheet.create({
     left: 0,
     top: 0,
     bottom: 0,
-    width: Math.min(WIDTH * 0.86, 420),
   },
   sheetHostRight: {
     position: 'absolute',
     right: 0,
     top: 0,
     bottom: 0,
-    width: Math.min(WIDTH * 0.86, 420),
   },
   sheetHostCenter: {
     position: 'absolute',
@@ -872,7 +925,11 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     right: 0,
-    top: HEIGHT,
+    top: '100%',
+  },
+  measureCenter: {
+    paddingHorizontal: 24,
+    alignItems: 'center',
   },
   container: {
     width: '100%',
@@ -894,7 +951,7 @@ const styles = StyleSheet.create({
   containerSide: {
     borderRadius: 0,
     height: '100%',
-    minHeight: HEIGHT,
+
   },
   containerCenter: {
     borderRadius: 20,

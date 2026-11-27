@@ -10,11 +10,14 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import {FullWindowOverlay} from 'react-native-screens';
 
 import {getNavigationBarHeight, getStatusBarHeight} from './Helper';
+import {SafeAreaProvider, useOverlayInsets} from './shared/safeArea';
+import {getAppleToastStackStyle} from './shared/viewport';
 import {
   animationFromForPosition,
   DEFAULT_DURATION,
@@ -40,7 +43,6 @@ const EXIT_DURATION = 160;
 
 function windowSize() {
   // Android Fabric: absoluteFill-only host 0×0 olabiliyor; açık boyut + screen daha güvenli.
-  // iOS FullWindowOverlay: window yeterli.
   const dims = Dimensions.get(Platform.OS === 'android' ? 'screen' : 'window');
   return {width: dims.width, height: dims.height};
 }
@@ -487,6 +489,31 @@ class ToastCard extends Component {
   }
 }
 
+function IOSToastBody({renderStacks}) {
+  const insets = useOverlayInsets();
+  const {width: windowWidth} = useWindowDimensions();
+  const [width, setWidth] = React.useState(0);
+  const safeArea = insets ?? {
+    top: getStatusBarHeight(),
+    bottom: getNavigationBarHeight(),
+    left: 0,
+    right: 0,
+  };
+
+  return (
+    <View
+      style={styles.host}
+      pointerEvents="box-none"
+      collapsable={false}
+      onLayout={event => setWidth(event.nativeEvent.layout.width)}
+    >
+      {renderStacks((position, offset) =>
+        getAppleToastStackStyle(positionFromKey(position), offset, width || windowWidth, safeArea),
+      )}
+    </View>
+  );
+}
+
 class ActionToast extends Component {
   static actionToastInstance;
   static defaults = {};
@@ -507,16 +534,18 @@ class ActionToast extends Component {
   componentDidMount() {
     ActionToast.actionToastInstance = this;
     registerActionToastHost(this);
-    this.dimensionSubscription = Dimensions.addEventListener?.(
-      'change',
-      this.handleDimensionChange,
-    );
+    if (Platform.OS !== 'ios') {
+      this.dimensionSubscription = Dimensions.addEventListener?.('change', this.handleDimensionChange);
+    }
   }
 
   componentWillUnmount() {
     this.operationVersion += 1;
-    this.dimensionSubscription?.remove?.();
-    Dimensions.removeEventListener?.('change', this.handleDimensionChange);
+    if (this.dimensionSubscription?.remove) {
+      this.dimensionSubscription.remove();
+    } else if (Platform.OS !== 'ios') {
+      Dimensions.removeEventListener?.('change', this.handleDimensionChange);
+    }
     if (ActionToast.actionToastInstance === this) {
       ActionToast.actionToastInstance = null;
     }
@@ -668,7 +697,7 @@ class ActionToast extends Component {
     return {position: 'absolute', bottom: inset, left: 16, right: 16};
   }
 
-  renderStacks() {
+  renderStacks = (resolveStackStyle = (position, offset) => this.getStackContainerStyle(position, offset)) => {
     const {items} = this.state;
     const byPosition = {};
     items.forEach(item => {
@@ -682,7 +711,7 @@ class ActionToast extends Component {
     return Object.keys(byPosition).map(position => {
       const group = byPosition[position];
       const offset = group[group.length - 1]?.offset ?? DEFAULT_OFFSET;
-      const stackStyle = this.getStackContainerStyle(position, offset);
+      const stackStyle = resolveStackStyle(position, offset);
       const {isBottom} = positionFromKey(position);
       // En yeni kenara yakın
       const ordered = isBottom ? [...group] : [...group].reverse();
@@ -714,7 +743,7 @@ class ActionToast extends Component {
         </View>
       );
     });
-  }
+  };
 
   renderOverlayBody() {
     const sized = windowSize();
@@ -736,19 +765,21 @@ class ActionToast extends Component {
   }
 
   render() {
-    const visible = this.state.items.length > 0;
-    const body = visible ? this.renderOverlayBody() : null;
-
-    if (Platform.OS === 'ios') {
-      if (!visible) {
-        return null;
-      }
-      return <FullWindowOverlay>{body}</FullWindowOverlay>;
-    }
-
-    if (!visible) {
+    if (this.state.items.length === 0) {
       return null;
     }
+
+    if (Platform.OS === 'ios') {
+      return (
+        <FullWindowOverlay>
+          <SafeAreaProvider pointerEvents="box-none">
+            <IOSToastBody renderStacks={this.renderStacks} />
+          </SafeAreaProvider>
+        </FullWindowOverlay>
+      );
+    }
+
+    const body = this.renderOverlayBody();
 
     // Android Modal (Dialog) tüm pencereyi yakalar; pointerEvents="box-none"
     // arka plan scroll/touch'ı açmaz. Bottom toast'larda absolute overlay kullan.
@@ -797,7 +828,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   androidPassThroughRoot: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     elevation: 100000,
     zIndex: 100000,
   },

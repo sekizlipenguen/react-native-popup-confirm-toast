@@ -1,16 +1,3 @@
-export const Platform = require('react-native').Platform;
-export const Dimensions = require('react-native').Dimensions;
-
-// Android: Modal navigationBarTranslucent / edge-to-edge ile screen yüksekliği
-// gerekir. window.height nav bar’ı dışarıda bırakır → altta siyah şerit.
-export const HEIGHT =
-  Platform.OS === 'android'
-    ? Dimensions.get('screen').height
-    : Dimensions.get('window').height;
-
-export const WIDTH =
-  Platform.OS === 'android' ? Dimensions.get('screen').width : Dimensions.get('window').width;
-
 export const MIN_SHEET_HEIGHT = 100;
 export const IOS_KEYBOARD_OVERLAP = 12;
 export const DEFAULT_MAX_HEIGHT_RATIO = 0.92;
@@ -77,7 +64,7 @@ export function createDefaultConfig() {
     keyboardHeightAdjustment: false,
     autoHeight: false,
     allowHeightShrink: true,
-    maxHeight: Math.floor(HEIGHT * DEFAULT_MAX_HEIGHT_RATIO),
+    maxHeight: null,
     zIndex: LAYER_Z.sheet,
     // New animation API
     animation: SHEET_ANIMATIONS.slide,
@@ -94,11 +81,6 @@ export function runCallback(callback, payload) {
   if (typeof callback === 'function') {
     callback(payload);
   }
-}
-
-export function clampHeight(height, maxHeight) {
-  const max = maxHeight || Math.floor(HEIGHT * DEFAULT_MAX_HEIGHT_RATIO);
-  return Math.min(Math.max(height, MIN_SHEET_HEIGHT), max);
 }
 
 export function resolveSheetAnimation(config = {}) {

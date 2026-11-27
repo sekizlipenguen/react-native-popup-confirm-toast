@@ -1,5 +1,16 @@
 import React, {Component} from 'react';
-import {Animated, Dimensions, Easing, StyleSheet, TouchableWithoutFeedback, View} from 'react-native';
+import {Animated, Easing, Platform, StyleSheet, TouchableWithoutFeedback, View} from 'react-native';
+
+import {SafeAreaProvider, useOverlayInsets, ZERO_INSETS} from './shared/safeArea';
+import {getPanelInsets} from './shared/viewport';
+
+function DrawerPanel({children, position, width, height, extent, style}) {
+  const insets = useOverlayInsets();
+  const padding = Platform.OS === 'ios'
+    ? getPanelInsets(insets || ZERO_INSETS, position, width, height, extent)
+    : null;
+  return <Animated.View style={[styles.drawer, style, padding]}>{children}</Animated.View>;
+}
 
 const defaultBackgroundColor = 'rgba(0, 0, 0, 0.5)';
 const defaultDrawerColor = '#ffffff';
@@ -11,16 +22,11 @@ class Drawer extends Component {
   constructor(props) {
     super(props);
 
-    const {width, height} = Dimensions.get('window');
-    this.width = width;
-    this.height = height;
-
     this.defaultState = {
       backgroundColor: defaultBackgroundColor,
       drawerColor: defaultDrawerColor,
       position: defaultPosition,
-      drawerWidth: this.width * 0.8,
-      start: false,
+      drawerWidth: null,
       starting: false,
       component: null,
       onOpen: false,
@@ -33,11 +39,11 @@ class Drawer extends Component {
 
     this.state = {
       ...this.defaultState,
-      drawerPosition: new Animated.Value(this.getInitialPosition()),
+      width: 0,
+      height: 0,
+      drawerPosition: new Animated.Value(1),
       opacity: new Animated.Value(0),
     };
-
-    this.updateDimensions = this.updateDimensions.bind(this);
   }
 
   static show({...config}) {
@@ -48,39 +54,11 @@ class Drawer extends Component {
     this.drawerInstance.hideDrawer();
   }
 
-  componentDidMount() {
-    this.dimensionsSubscription = Dimensions.addEventListener('change', this.updateDimensions);
-  }
-
-  componentWillUnmount() {
-    this.dimensionsSubscription?.remove();
-  }
-
-  updateDimensions = () => {
-    setTimeout(() => {
-      const {width, height} = Dimensions.get('window');
-
-      this.height = height;
-      this.width = width;
-      this.setState({});
-    }, 100);
-  };
-
-  getInitialPosition() {
-    const {position, drawerWidth} = this.state || this.defaultState;
-    switch (position) {
-      case 'left':
-        return -this.width;
-      case 'right':
-        return this.width;
-      case 'top':
-        return -this.height;
-      case 'bottom':
-        return this.height;
-      default:
-        return -this.width;
+  onLayout = ({nativeEvent: {layout: {width, height}}}) => {
+    if (width !== this.state.width || height !== this.state.height) {
+      this.setState({width, height});
     }
-  }
+  };
 
   start({...config}) {
     if (this.state.starting) {
@@ -92,7 +70,7 @@ class Drawer extends Component {
       backgroundColor: config.backgroundColor || defaultBackgroundColor,
       drawerColor: config.drawerColor || defaultDrawerColor,
       position: config.position || defaultPosition,
-      drawerWidth: config.drawerWidth || this.width * 0.8,
+      drawerWidth: config.drawerWidth || null,
       component: config.component || null,
       onOpen: config.onOpen || false,
       onOpenComplete: config.onOpenComplete || false,
@@ -100,7 +78,6 @@ class Drawer extends Component {
       onCloseComplete: config.onCloseComplete || false,
       duration: config.duration || 300,
       backdropPressToClose: typeof config.backdropPressToClose !== 'undefined' ? config.backdropPressToClose : true,
-      start: true,
       starting: true,
     }, () => {
       if (typeof this.state.onOpen === 'function') {
@@ -111,30 +88,25 @@ class Drawer extends Component {
   }
 
   runStart() {
-    const {duration, position} = this.state;
+    const {duration, opacity, drawerPosition} = this.state;
 
-    this.setState({
-      start: false,
-      drawerPosition: new Animated.Value(this.getInitialPosition()),
-    }, () => {
-      Animated.parallel([
-        Animated.timing(this.state.opacity, {
-          toValue: 1,
-          duration: duration,
-          useNativeDriver: true,
-          easing: Easing.ease,
-        }),
-        Animated.timing(this.state.drawerPosition, {
-          toValue: 0,
-          duration: duration,
-          useNativeDriver: true,
-          easing: Easing.ease,
-        }),
-      ]).start(() => {
-        if (typeof this.state.onOpenComplete === 'function') {
-          this.state.onOpenComplete();
-        }
-      });
+    Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration,
+        useNativeDriver: true,
+        easing: Easing.ease,
+      }),
+      Animated.timing(drawerPosition, {
+        toValue: 0,
+        duration,
+        useNativeDriver: true,
+        easing: Easing.ease,
+      }),
+    ]).start(() => {
+      if (typeof this.state.onOpenComplete === 'function') {
+        this.state.onOpenComplete();
+      }
     });
   }
 
@@ -148,11 +120,10 @@ class Drawer extends Component {
     }
 
     const {duration, onCloseComplete} = this.state;
-    const initialPosition = this.getInitialPosition();
 
     Animated.parallel([
       Animated.timing(this.state.drawerPosition, {
-        toValue: initialPosition,
+        toValue: 1,
         duration: duration,
         useNativeDriver: true,
         easing: Easing.ease,
@@ -166,7 +137,7 @@ class Drawer extends Component {
     ]).start(() => {
       this.setState({
         ...this.defaultState,
-        drawerPosition: new Animated.Value(this.getInitialPosition()),
+        drawerPosition: new Animated.Value(1),
         opacity: new Animated.Value(0),
       }, () => {
         if (onCloseComplete && typeof onCloseComplete === 'function') {
@@ -176,97 +147,54 @@ class Drawer extends Component {
     });
   }
 
-  getDrawerStyle() {
-    const {position, drawerWidth, drawerColor} = this.state;
-    const baseStyle = {
+  render() {
+    const {
+      backgroundColor, drawerColor, drawerPosition, drawerWidth, width, height,
+      position, component: DrawerComponent, starting, backdropPressToClose, opacity,
+    } = this.state;
+    const horizontal = position === 'left' || position === 'right';
+    const extent = Math.min(horizontal ? width : height, drawerWidth || width * 0.8);
+    const travel = position === 'left' || position === 'top' ? -extent : extent;
+    const progress = drawerPosition.interpolate({inputRange: [0, 1], outputRange: [0, travel]});
+    const panelStyle = {
       backgroundColor: drawerColor,
-      position: 'absolute',
+      [position]: 0,
+      ...(horizontal ? {top: 0, bottom: 0, width: extent} : {left: 0, right: 0, height: extent}),
+      transform: [horizontal ? {translateX: progress} : {translateY: progress}],
     };
 
-    switch (position) {
-      case 'left':
-        return {
-          ...baseStyle,
-          width: drawerWidth,
-          height: this.height,
-          left: 0,
-          top: 0,
-          transform: [{translateX: this.state.drawerPosition}],
-        };
-      case 'right':
-        return {
-          ...baseStyle,
-          width: drawerWidth,
-          height: this.height,
-          right: 0,
-          top: 0,
-          transform: [{translateX: this.state.drawerPosition}],
-        };
-      case 'top':
-        return {
-          ...baseStyle,
-          width: this.width,
-          height: drawerWidth,
-          top: 0,
-          left: 0,
-          transform: [{translateY: this.state.drawerPosition}],
-        };
-      case 'bottom':
-        return {
-          ...baseStyle,
-          width: this.width,
-          height: drawerWidth,
-          bottom: 0,
-          left: 0,
-          transform: [{translateY: this.state.drawerPosition}],
-        };
-      default:
-        return baseStyle;
-    }
-  }
-
-  render() {
-    const {backgroundColor, component, starting, backdropPressToClose} = this.state;
-    const DrawerComponent = component;
-
     return (
-        <Animated.View
-            ref={c => this._root = c}
-            pointerEvents={starting ? 'auto' : 'none'}
-            style={[
-              styles.container,
-              {
-                width: this.width,
-                height: this.height,
-                backgroundColor: backgroundColor,
-                opacity: this.state.opacity,
-              },
-              !starting ? {display: 'none'} : {},
-            ]}
-        >
-          <TouchableWithoutFeedback
-              onPress={() => {
-                if (backdropPressToClose) {
-                  this.hideDrawer();
-                }
-              }}
-          >
-            <View style={styles.backdrop}/>
-          </TouchableWithoutFeedback>
-
-          <Animated.View style={[styles.drawer, this.getDrawerStyle()]}>
-            {DrawerComponent && <DrawerComponent onClose={() => this.hideDrawer()}/>}
-          </Animated.View>
-        </Animated.View>
+      <View
+        pointerEvents={starting ? 'auto' : 'none'}
+        style={styles.container}
+        onLayout={this.onLayout}
+      >
+        {starting ? (
+          <SafeAreaProvider pointerEvents="box-none">
+            <Animated.View style={[StyleSheet.absoluteFill, {backgroundColor, opacity}]}>
+              <TouchableWithoutFeedback
+                onPress={() => {
+                  if (backdropPressToClose) {
+                    this.hideDrawer();
+                  }
+                }}
+              >
+                <View style={styles.backdrop} />
+              </TouchableWithoutFeedback>
+              <DrawerPanel position={position} width={width} height={height} extent={extent} style={panelStyle}>
+                {DrawerComponent && <DrawerComponent onClose={() => this.hideDrawer()} />}
+              </DrawerPanel>
+            </Animated.View>
+          </SafeAreaProvider>
+        ) : null}
+      </View>
     );
   }
 }
 
 const styles = StyleSheet.create({
   container: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
+    ...StyleSheet.absoluteFill,
     zIndex: 99998,
   },
   backdrop: {
@@ -274,6 +202,7 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   drawer: {
+    position: 'absolute',
     shadowColor: '#000',
     shadowOffset: {
       width: 0,

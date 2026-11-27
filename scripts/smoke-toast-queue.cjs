@@ -9,6 +9,11 @@ const {
 const {
   mapLegacyToastConfig,
 } = require('../src/main/toast/mapLegacyToastConfig');
+const {
+  clampSheetHeight,
+  getAppleToastStackStyle,
+  getPanelInsets,
+} = require('../src/main/shared/viewport');
 const packageManifest = require('../package.json');
 
 // --- tests ---
@@ -88,3 +93,32 @@ assert.strictEqual(legacy.mode, 'stack');
 assert.strictEqual(legacy.duration, 3000);
 
 console.log('OK — ToastQueue + legacy map smoke passed');
+
+// Geometry shared by native overlays, including a safe area that changes with the window.
+const innerInsets = {top: 12, right: 72, bottom: 21, left: 8};
+const outerInsets = {top: 0, right: 43, bottom: 0, left: 2};
+assert.deepStrictEqual(getAppleToastStackStyle({isTop: true, isRight: true}, 10, 951, innerInsets), {
+  position: 'absolute', top: 22, right: 88, width: 360,
+});
+assert.deepStrictEqual(getAppleToastStackStyle({isTop: true, isRight: true}, 10, 390, outerInsets), {
+  position: 'absolute', top: 10, right: 59, width: 313,
+});
+assert.deepStrictEqual(getAppleToastStackStyle({isLeft: true}, 10, 390, outerInsets), {
+  position: 'absolute', bottom: 10, left: 18, width: 313,
+});
+assert.deepStrictEqual(getAppleToastStackStyle({isCenter: true}, 10, 951, innerInsets), {
+  position: 'absolute', left: 24, right: 88, top: 12, bottom: 21, justifyContent: 'center',
+});
+assert.deepStrictEqual(getPanelInsets(innerInsets, 'right', 951, 669, 420), {
+  paddingTop: 12, paddingRight: 72, paddingBottom: 21, paddingLeft: 0,
+});
+assert.deepStrictEqual(getPanelInsets(outerInsets, 'left', 390, 678, 380), {
+  paddingTop: 0, paddingRight: 33, paddingBottom: 0, paddingLeft: 2,
+});
+assert.deepStrictEqual(getPanelInsets(innerInsets, 'top', 951, 669, 660), {
+  paddingTop: 12, paddingRight: 72, paddingBottom: 12, paddingLeft: 8,
+});
+assert.strictEqual(clampSheetHeight(600, null, 320, 100, 0.92), 294);
+assert.strictEqual(clampSheetHeight(600, null, 700, 100, 0.92), 600);
+assert.strictEqual(clampSheetHeight(600, 700, 40, 100, 0.92), 40);
+console.log('OK — adaptive overlay geometry passed');
